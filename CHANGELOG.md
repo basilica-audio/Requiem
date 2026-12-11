@@ -14,6 +14,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   processing itself overflows, the block is cleared and the DSP state reset (#55). Does not change
   the sound for finite input.
 
+### Fixed (user impulse responses)
+
+- Moving Decay, Damping, Size or another generator control while a user file is loaded no longer
+  re-installs the file and swells the level by up to 3 dB (#51). **Sound-changing** with a user IR.
+- Hybrid Tail and Tail Bloom analyse a user file at the host's sample rate, not the file's. A file
+  whose rate differs from the session's now gets the correct decay and mixing time (#52).
+  **Sound-changing** in those two modes.
+- Hybrid Tail really truncates a user file at the mixing time; before, the whole file was convolved
+  under the synthesised tail, so the tail was rendered twice (#53). **Sound-changing** in Hybrid.
+- Classic Convolution with a user file sounds the same as before.
+
 ### Security
 
 - A user impulse-response file is now checked before anything is allocated from its header: sample

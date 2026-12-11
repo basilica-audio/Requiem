@@ -35,22 +35,31 @@ bool ReverbEngine::RenderRequest::operator== (const RenderRequest& other) const 
 {
     constexpr float epsilon = 1.0e-4f;
 
+    if (engineMode != other.engineMode || userIr != other.userIr || userIrFile != other.userIrFile)
+        return false;
+
+    // A user impulse response is not shaped by the generator parameters below,
+    // so changing them must not re-install it (issue #51).
+    if (userIr)
+        return true;
+
     return std::abs (decaySeconds - other.decaySeconds) < epsilon
             && std::abs (dampingHz - other.dampingHz) < epsilon
             && space == other.space
             && std::abs (earlyLateBalance01 - other.earlyLateBalance01) < epsilon
             && freeze == other.freeze
             && std::abs (size01 - other.size01) < epsilon
-            && std::abs (bassDecayMultiplier - other.bassDecayMultiplier) < epsilon
-            && engineMode == other.engineMode
-            && userIr == other.userIr
-            && userIrFile == other.userIrFile;
+            && std::abs (bassDecayMultiplier - other.bassDecayMultiplier) < epsilon;
 }
 
 //==============================================================================
 ReverbEngine::ReverbEngine()
 {
     userIrFormatManager.registerBasicFormats();
+
+    // juce::dsp::Gain starts at zero: without this an engine whose Output was
+    // never set is silent.
+    outputGain.setGainDecibels (0.0f);
 
     // Low priority: a late kernel means a knob takes a few more milliseconds
     // to take effect, whereas competing with the audio thread for a core means
@@ -83,7 +92,7 @@ void ReverbEngine::prepare (const juce::dsp::ProcessSpec& spec)
     // consumed - it was sized and sampled for the old rate.
     {
         const juce::SpinLock::ScopedLockType lock (pendingImpulseResponseLock);
-        pendingImpulseResponse = PendingImpulseResponse {};
+        pendingKernel = PendingKernel {};
     }
 
     {
@@ -117,26 +126,17 @@ void ReverbEngine::prepare (const juce::dsp::ProcessSpec& spec)
         hasRenderedOnce = true;
     }
 
-    if (usingUserImpulseResponse
-         && UserImpulseResponse::open (userIrFormatManager, userImpulseResponseFile) != nullptr)
-    {
-        morphingConvolution.loadFileSynchronously (userImpulseResponseFile, numChannels);
-
-        const juce::SpinLock::ScopedLockType lock (pendingImpulseResponseLock);
-        pendingImpulseResponse.kind = PendingImpulseResponseKind::none;
-    }
-    else
     {
         const juce::SpinLock::ScopedLockType lock (pendingImpulseResponseLock);
 
-        if (pendingImpulseResponse.kind == PendingImpulseResponseKind::procedural)
+        if (pendingKernel.valid)
         {
-            lastConsumedPadSamples.store (pendingImpulseResponse.padSamples, std::memory_order_relaxed);
-            morphingConvolution.loadKernelSynchronously (std::move (pendingImpulseResponse.proceduralBuffer),
-                                                          pendingImpulseResponse.proceduralSampleRate, numChannels);
+            lastConsumedPadSamples.store (pendingKernel.padSamples, std::memory_order_relaxed);
+            morphingConvolution.loadKernelSynchronously (std::move (pendingKernel.buffer),
+                                                          pendingKernel.sampleRate, numChannels);
         }
 
-        pendingImpulseResponse.kind = PendingImpulseResponseKind::none;
+        pendingKernel.valid = false;
     }
 
     morphingConvolution.prepare (spec);
@@ -462,23 +462,21 @@ void ReverbEngine::renderOnce (const RenderRequest& request)
     const auto usesFdn = mode != EngineMode::classicConvolution;
 
     //==========================================================================
-    // A user impulse response is loaded by juce::dsp::Convolution itself, so
-    // there is no kernel to render here - but the FDN modes still need the
-    // file analysed, which costs a decode. That is exactly why this runs on a
-    // background thread.
+    // A user impulse response is decoded and conformed here rather than handed
+    // to juce::dsp::Convolution as a file, so that the analysis, the Hybrid
+    // splice and the convolution all work on the same host-rate samples
+    // (issues #52, #53). The file is validated again on every render.
     juce::AudioBuffer<float> impulseResponse;
-    auto haveBuffer = false;
-
-    // The file can change between loadUserImpulseResponse() and any later
-    // render, so it is validated again here before anyone decodes it.
-    auto userFileUsable = false;
 
     if (request.userIr)
     {
         double fileSampleRate = 0.0;
-        userFileUsable = UserImpulseResponse::read (userIrFormatManager, request.userIrFile,
-                                                     impulseResponse, fileSampleRate);
-        haveBuffer = userFileUsable && usesFdn;
+
+        // A file that no longer validates leaves the engines' kernel in place.
+        if (! UserImpulseResponse::read (userIrFormatManager, request.userIrFile, impulseResponse, fileSampleRate))
+            return;
+
+        UserImpulseResponse::conformToHost (impulseResponse, fileSampleRate, sampleRate, numChannels);
     }
     else
     {
@@ -493,15 +491,13 @@ void ReverbEngine::renderOnce (const RenderRequest& request)
             sampleRate, request.decaySeconds, request.dampingHz, numChannels,
             static_cast<ReverbIR::SpaceType> (request.space), request.earlyLateBalance01,
             generatorFreeze, 1, request.size01, request.bassDecayMultiplier);
-
-        haveBuffer = true;
     }
 
     //==========================================================================
     // Analysis and FDN fit.
     HybridSetup setup;
 
-    if (usesFdn && haveBuffer && impulseResponse.getNumSamples() > 0)
+    if (usesFdn && impulseResponse.getNumSamples() > 1)
     {
         const auto analysis = request.userIr
                                  ? IrAnalysis::analyse (impulseResponse, sampleRate)
@@ -599,7 +595,7 @@ void ReverbEngine::renderOnce (const RenderRequest& request)
     // not splicing at all.
     const auto spliceKernel = mode == EngineMode::hybridTail && setup.valid && ! setup.lowConfidence;
 
-    if (spliceKernel && haveBuffer)
+    if (spliceKernel)
     {
         for (int channel = 0; channel < impulseResponse.getNumChannels(); ++channel)
         {
@@ -626,21 +622,6 @@ void ReverbEngine::renderOnce (const RenderRequest& request)
         hasPendingHybridSetup = true;
     }
 
-    if (request.userIr)
-    {
-        // A file that no longer validates is not handed on: the engines keep
-        // the kernel they already have.
-        const juce::SpinLock::ScopedLockType lock (pendingImpulseResponseLock);
-        pendingImpulseResponse.kind = userFileUsable ? PendingImpulseResponseKind::userFile
-                                                     : PendingImpulseResponseKind::none;
-        pendingImpulseResponse.userFile = request.userIrFile;
-        pendingImpulseResponse.padSamples = 0;
-        return;
-    }
-
-    if (! haveBuffer)
-        return;
-
     // Alternating trailing zero pad. MorphingConvolution's readiness handshake
     // uses the posted kernel's length as its install sentinel, and a
     // Damping-only change regenerates an impulse response of exactly the same
@@ -657,10 +638,10 @@ void ReverbEngine::renderOnce (const RenderRequest& request)
 
     {
         const juce::SpinLock::ScopedLockType lock (pendingImpulseResponseLock);
-        pendingImpulseResponse.kind = PendingImpulseResponseKind::procedural;
-        pendingImpulseResponse.proceduralBuffer = std::move (impulseResponse);
-        pendingImpulseResponse.proceduralSampleRate = sampleRate;
-        pendingImpulseResponse.padSamples = pad;
+        pendingKernel.valid = true;
+        pendingKernel.buffer = std::move (impulseResponse);
+        pendingKernel.sampleRate = sampleRate;
+        pendingKernel.padSamples = pad;
     }
 }
 
@@ -722,22 +703,12 @@ void ReverbEngine::applyPendingImpulseResponseIfAny() noexcept
 
     const juce::SpinLock::ScopedTryLockType lock (pendingImpulseResponseLock);
 
-    if (! lock.isLocked() || pendingImpulseResponse.kind == PendingImpulseResponseKind::none)
+    if (! lock.isLocked() || ! pendingKernel.valid)
         return;
 
-    if (pendingImpulseResponse.kind == PendingImpulseResponseKind::procedural)
-    {
-        lastConsumedPadSamples.store (pendingImpulseResponse.padSamples, std::memory_order_relaxed);
-
-        morphingConvolution.postKernel (std::move (pendingImpulseResponse.proceduralBuffer),
-                                         pendingImpulseResponse.proceduralSampleRate, numChannels);
-    }
-    else
-    {
-        morphingConvolution.postFile (pendingImpulseResponse.userFile, numChannels);
-    }
-
-    pendingImpulseResponse.kind = PendingImpulseResponseKind::none;
+    lastConsumedPadSamples.store (pendingKernel.padSamples, std::memory_order_relaxed);
+    morphingConvolution.postKernel (std::move (pendingKernel.buffer), pendingKernel.sampleRate, numChannels);
+    pendingKernel.valid = false;
 }
 
 void ReverbEngine::applyPendingHybridSetupIfAny() noexcept

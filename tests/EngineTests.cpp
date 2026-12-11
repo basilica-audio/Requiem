@@ -689,3 +689,26 @@ TEST_CASE ("6.15 Hybrid mode stays well inside its CPU budget", "[dsp][engine][.
     INFO ("hybrid load " << (load * 100.0) << "% of real time (Debug build)");
     CHECK (load < 1.0);
 }
+
+TEST_CASE ("An engine whose Output was never set passes the signal at unity", "[dsp][engine]")
+{
+    ReverbEngine engine;
+    engine.setMixProportion (0.0f);
+    engine.prepare (makeTestSpec (2));
+
+    juce::AudioBuffer<float> reference (2, testBlockSize);
+    TestHelpers::fillWithSine (reference, testSampleRate, testFrequencyHz, 0.5f);
+
+    juce::AudioBuffer<float> processed;
+    processed.makeCopyOf (reference);
+
+    juce::dsp::AudioBlock<float> block (processed);
+    engine.process (block);
+
+    // Mix 0 and a latency of 0: the output is the input.
+    REQUIRE (engine.getLatencySamples() == 0);
+
+    for (int channel = 0; channel < 2; ++channel)
+        for (int i = 0; i < testBlockSize; ++i)
+            REQUIRE (std::abs (processed.getSample (channel, i) - reference.getSample (channel, i)) < 3.1623e-5f);
+}
