@@ -712,3 +712,133 @@ TEST_CASE ("An engine whose Output was never set passes the signal at unity", "[
         for (int i = 0; i < testBlockSize; ++i)
             REQUIRE (std::abs (processed.getSample (channel, i) - reference.getSample (channel, i)) < 3.1623e-5f);
 }
+
+//==============================================================================
+// Issue #56 (REQUIEM-06, -07, -12) and the kernel lost by reset() mid-swap.
+TEST_CASE ("6.12 Installing a new kernel allocates nothing on the audio thread", "[dsp][engine][realtime]")
+{
+    constexpr int blockSize = 256;
+
+    ReverbEngine engine;
+    engine.setMixProportion (0.5f);
+    engine.setDecaySeconds (1.0f);
+
+    engine.prepare ({ testSampleRate, static_cast<juce::uint32> (blockSize), 2 });
+
+    juce::AudioBuffer<float> buffer (2, blockSize);
+    const auto run = [&]
+    {
+        buffer.clear();
+        juce::dsp::AudioBlock<float> audioBlock (buffer);
+        engine.process (audioBlock);
+    };
+
+    run();
+    engine.setDecaySeconds (2.0f);
+    engine.regenerateImpulseResponseIfNeeded();
+    REQUIRE (engine.waitForPendingRender());
+
+    int allocations = 0;
+    auto swapStarted = false;
+
+    {
+        const RealtimeGuard::ScopedGuard guard;
+
+        for (int block = 0; block < 4000; ++block)
+        {
+            run();
+
+            if (! engine.getMorphingConvolution().canAcceptKernel())
+                swapStarted = true;
+            else if (swapStarted)
+                break;
+
+            juce::Thread::sleep (1);
+        }
+
+        allocations = guard.count();
+    }
+
+    CHECK (swapStarted);
+    CHECK (engine.getMorphingConvolution().canAcceptKernel());
+    CHECK (allocations == 0);
+}
+
+TEST_CASE ("Returning to an FDN mode does not replay the tail it held earlier", "[dsp][engine]")
+{
+    constexpr int blockSize = 256;
+
+    ReverbEngine engine;
+    engine.setMixProportion (1.0f);
+    engine.setDecaySeconds (0.3f);
+    engine.setBloomAmount (1.0f);
+    engine.setEngineMode (ReverbEngine::EngineMode::tailBloom);
+    engine.prepare ({ testSampleRate, static_cast<juce::uint32> (blockSize), 2 });
+
+    juce::AudioBuffer<float> buffer (2, blockSize);
+    juce::Random random (7);
+    auto peak = 0.0f;
+
+    const auto run = [&] (int numBlocks, bool noise)
+    {
+        peak = 0.0f;
+
+        for (int block = 0; block < numBlocks; ++block)
+        {
+            for (int i = 0; i < blockSize; ++i)
+            {
+                const auto sample = noise ? random.nextFloat() - 0.5f : 0.0f;
+                buffer.setSample (0, i, sample);
+                buffer.setSample (1, i, sample);
+            }
+
+            juce::dsp::AudioBlock<float> audioBlock (buffer);
+            engine.process (audioBlock);
+            peak = std::max (peak, TestHelpers::peakAbsolute (buffer));
+        }
+    };
+
+    run (200, true);
+    engine.setEngineMode (ReverbEngine::EngineMode::classicConvolution);
+    run (static_cast<int> (2.0 * testSampleRate) / blockSize, false);
+    engine.setEngineMode (ReverbEngine::EngineMode::tailBloom);
+    run (200, false);
+
+    CHECK (peak < juce::Decibels::decibelsToGain (-90.0f));
+}
+
+TEST_CASE ("reset() during a kernel swap does not lose the new kernel", "[dsp][engine]")
+{
+    constexpr int blockSize = 256;
+
+    ReverbEngine engine;
+    engine.setDecaySeconds (0.5f);
+    engine.prepare ({ testSampleRate, static_cast<juce::uint32> (blockSize), 2 });
+
+    juce::AudioBuffer<float> buffer (2, blockSize);
+    const auto run = [&]
+    {
+        buffer.clear();
+        juce::dsp::AudioBlock<float> audioBlock (buffer);
+        engine.process (audioBlock);
+    };
+
+    run();
+    const auto oldSize = engine.getMorphingConvolution().getLiveIrSize();
+
+    engine.setDecaySeconds (1.5f);
+    engine.regenerateImpulseResponseIfNeeded();
+    REQUIRE (engine.waitForPendingRender());
+    run(); // posts the kernel
+    REQUIRE_FALSE (engine.getMorphingConvolution().canAcceptKernel());
+
+    engine.reset();
+
+    for (int block = 0; block < 4000 && engine.getMorphingConvolution().getLiveIrSize() == oldSize; ++block)
+    {
+        run();
+        juce::Thread::sleep (1);
+    }
+
+    CHECK (engine.getMorphingConvolution().getLiveIrSize() > 2 * oldSize);
+}

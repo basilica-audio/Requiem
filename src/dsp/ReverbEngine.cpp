@@ -3,6 +3,7 @@
 #include "UserImpulseResponse.h"
 
 #include <cmath>
+#include <limits>
 
 namespace
 {
@@ -208,6 +209,7 @@ void ReverbEngine::reset()
     dryWetMixer.reset();
     fdnTail.reset();
     wetChain.reset();
+    fdnBranchWasRunning = false;
 
     branchBuffer.clear();
     dryMonoBuffer.clear();
@@ -661,6 +663,8 @@ bool ReverbEngine::loadUserImpulseResponse (const juce::File& file)
 
         if (! UserImpulseResponse::read (userIrFormatManager, file, decoded, fileSampleRate))
             return false;
+
+        userIrSeconds.store (static_cast<float> (decoded.getNumSamples() / fileSampleRate), std::memory_order_relaxed);
     }
 
     // usingUserImpulseResponse/userImpulseResponseFile are read by prepare()
@@ -688,8 +692,23 @@ void ReverbEngine::clearUserImpulseResponse()
 
     usingUserImpulseResponse = false;
     userImpulseResponseFile = juce::File();
+    userIrSeconds.store (0.0f, std::memory_order_relaxed);
 
     postRequest (buildRequest());
+}
+
+//==============================================================================
+double ReverbEngine::getTailLengthSeconds() const noexcept
+{
+    if (requestedFreeze.load (std::memory_order_relaxed) && getEngineMode() != EngineMode::classicConvolution)
+        return std::numeric_limits<double>::infinity();
+
+    const auto fileSeconds = static_cast<double> (userIrSeconds.load (std::memory_order_relaxed));
+    const auto body = fileSeconds > 0.0
+                          ? fileSeconds
+                          : static_cast<double> (ReverbIR::maxDecaySeconds * ReverbIR::maxBassDecayMultiplier);
+
+    return body + maxPreDelaySeconds;
 }
 
 //==============================================================================
@@ -848,6 +867,22 @@ void ReverbEngine::process (juce::dsp::AudioBlock<float>& block) noexcept
                                                                      : lateGain;
 
     branchGainSmoothed.setTargetValue (targetBranchGain);
+
+    // The branch does not run in Classic mode, so whatever it held when it last
+    // ran is still there. Start empty instead of replaying it.
+    if (runFdnBranch && ! fdnBranchWasRunning)
+    {
+        fdnTail.reset();
+        branchDelayLine.reset();
+
+        for (auto& state : correctionFirState)
+            state.fill (0.0f);
+
+        for (auto& position : correctionFirPositions)
+            position = 0;
+    }
+
+    fdnBranchWasRunning = runFdnBranch;
 
     if (runFdnBranch)
     {
