@@ -1,6 +1,6 @@
 #pragma once
 
-#include <juce_audio_formats/juce_audio_formats.h>
+#include <juce_audio_basics/juce_audio_basics.h>
 #include <juce_dsp/juce_dsp.h>
 
 #include <atomic>
@@ -98,9 +98,6 @@ public:
     void loadKernelSynchronously (juce::AudioBuffer<float>&& kernel, double kernelSampleRate,
                                    int numChannels);
 
-    // Message-thread only, same contract as loadKernelSynchronously.
-    void loadFileSynchronously (const juce::File& file, int numChannels);
-
     // Audio-thread only. Posts `kernel` to the idle engine and begins the
     // readiness handshake, using the buffer's own length as the install
     // sentinel. The buffer is moved in, so nothing is allocated here; the
@@ -109,13 +106,6 @@ public:
     // false, changing nothing, if a swap is already in flight (see
     // canAcceptKernel).
     bool postKernel (juce::AudioBuffer<float>&& kernel, double kernelSampleRate, int numChannels) noexcept;
-
-    // Audio-thread only. Posts a user IR file to the idle engine. File loads
-    // cannot use the length sentinel (the post-load length is unknown until
-    // JUCE has resampled/trimmed it), so readiness is detected as "the
-    // reported IR size changed from what the idle engine held before the
-    // load", still backed by the 500 ms fallback.
-    bool postFile (const juce::File& file, int numChannels) noexcept;
 
     // True when a new kernel can be posted right now, i.e. no warm-up or
     // crossfade is in flight. Callers should leave a pending kernel in their
@@ -172,10 +162,8 @@ private:
     State state = State::steady;
 
     // Expected getCurrentIRSize() on the idle engine once the posted kernel
-    // has installed. -1 means "unknown" (a user file load), in which case
-    // readiness is "the reported size changed and is non-zero".
+    // has installed. -1 while no swap is in flight.
     int expectedIdleIrSize = -1;
-    int idleIrSizeBeforeLoad = 0;
 
     double warmUpStartedAtMs = 0.0;
 

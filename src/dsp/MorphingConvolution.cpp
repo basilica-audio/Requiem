@@ -1,5 +1,4 @@
 #include "MorphingConvolution.h"
-#include "UserImpulseResponse.h"
 
 #include <cmath>
 
@@ -65,16 +64,6 @@ void MorphingConvolution::loadKernelSynchronously (juce::AudioBuffer<float>&& ke
     crossfadeSamplesElapsed = 0;
 }
 
-void MorphingConvolution::loadFileSynchronously (const juce::File& file, int numChannels)
-{
-    engines[liveIndex]->loadImpulseResponse (file, stereoFor (numChannels),
-                                              juce::dsp::Convolution::Trim::yes, UserImpulseResponse::maxFrames,
-                                              juce::dsp::Convolution::Normalise::yes);
-
-    state = State::steady;
-    crossfadeSamplesElapsed = 0;
-}
-
 void MorphingConvolution::beginWarmUp (int expectedSize) noexcept
 {
     expectedIdleIrSize = expectedSize;
@@ -96,31 +85,11 @@ bool MorphingConvolution::postKernel (juce::AudioBuffer<float>&& kernel, double 
     // change regenerates an IR of exactly the same length).
     const auto expectedSize = kernel.getNumSamples();
 
-    idleIrSizeBeforeLoad = engines[idleIndex()]->getCurrentIRSize();
-
     engines[idleIndex()]->loadImpulseResponse (std::move (kernel), kernelSampleRate, stereoFor (numChannels),
                                                 juce::dsp::Convolution::Trim::no,
                                                 juce::dsp::Convolution::Normalise::yes);
 
     beginWarmUp (expectedSize);
-    return true;
-}
-
-bool MorphingConvolution::postFile (const juce::File& file, int numChannels) noexcept
-{
-    if (! canAcceptKernel())
-        return false;
-
-    idleIrSizeBeforeLoad = engines[idleIndex()]->getCurrentIRSize();
-
-    engines[idleIndex()]->loadImpulseResponse (file, stereoFor (numChannels),
-                                                juce::dsp::Convolution::Trim::yes, UserImpulseResponse::maxFrames,
-                                                juce::dsp::Convolution::Normalise::yes);
-
-    // -1: the post-load length of a file IR is not knowable up front (JUCE
-    // resamples and optionally trims it), so readiness falls back to "the
-    // reported size changed", still bounded by the 500 ms limit.
-    beginWarmUp (-1);
     return true;
 }
 
@@ -181,11 +150,7 @@ void MorphingConvolution::process (juce::dsp::AudioBlock<float>& block) noexcept
     if (state == State::warmingUp)
     {
         const auto reportedSize = engines[idleIndex()]->getCurrentIRSize();
-        const auto sentinelMatched = expectedIdleIrSize > 0
-                                       ? reportedSize == expectedIdleIrSize
-                                       : (reportedSize > 0 && reportedSize != idleIrSizeBeforeLoad);
-
-        if (sentinelMatched)
+        if (reportedSize == expectedIdleIrSize)
         {
             // theta begins moving on the *next* block, never this one.
             state = State::crossfading;

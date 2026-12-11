@@ -328,19 +328,16 @@ private:
 
     //==============================================================================
     // Render-thread plumbing.
-    enum class PendingImpulseResponseKind { none, procedural, userFile };
-
-    struct PendingImpulseResponse
+    struct PendingKernel
     {
-        PendingImpulseResponseKind kind = PendingImpulseResponseKind::none;
-        juce::AudioBuffer<float> proceduralBuffer;
-        double proceduralSampleRate = 0.0;
-        juce::File userFile;
+        bool valid = false;
+        juce::AudioBuffer<float> buffer;
+        double sampleRate = 0.0;
         int padSamples = 0;
     };
 
     juce::SpinLock pendingImpulseResponseLock;
-    PendingImpulseResponse pendingImpulseResponse;
+    PendingKernel pendingKernel;
 
     // Alternating trailing zero pad, assigned off the audio thread so
     // MorphingConvolution's install sentinel can never see two consecutive

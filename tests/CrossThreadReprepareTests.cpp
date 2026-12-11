@@ -22,10 +22,10 @@
 //    contract (src/dsp/MorphingConvolution.h, class comment) is already
 //    correctly partitioned and, unlike Nave's CabConvolutionEngine, is
 //    actually upheld by every caller in this codebase:
-//      - loadKernelSynchronously()/loadFileSynchronously() ("Message-thread
+//      - loadKernelSynchronously() ("Message-thread
 //        only, and only while processing is suspended") are called from
 //        exactly one call site: ReverbEngine::prepare().
-//      - postKernel()/postFile() ("Audio-thread only") are called from
+//      - postKernel() ("Audio-thread only") are called from
 //        exactly one call site: ReverbEngine::applyPendingImpulseResponseIfAny(),
 //        itself called only from ReverbEngine::process() (the audio thread).
 //    Those two groups therefore never race each other directly, PROVIDED
@@ -169,7 +169,7 @@
 namespace
 {
     // Writes a short, valid impulse-response WAV to a temp file so the
-    // user-IR load/clear path (loadUserImpulseResponse()/postFile()) gets
+    // user-IR load/clear path (loadUserImpulseResponse()/postKernel()) gets
     // real file I/O and real decode work, not just the trivial default-IR
     // path. Mirrors tests/StateTests.cpp's writeTestImpulseResponseFile().
     juce::File writeCrossThreadTestIrFile (juce::Random& random)
