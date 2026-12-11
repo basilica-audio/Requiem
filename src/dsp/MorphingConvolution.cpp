@@ -1,4 +1,5 @@
 #include "MorphingConvolution.h"
+#include "UserImpulseResponse.h"
 
 #include <cmath>
 
@@ -67,7 +68,7 @@ void MorphingConvolution::loadKernelSynchronously (juce::AudioBuffer<float>&& ke
 void MorphingConvolution::loadFileSynchronously (const juce::File& file, int numChannels)
 {
     engines[liveIndex]->loadImpulseResponse (file, stereoFor (numChannels),
-                                              juce::dsp::Convolution::Trim::yes, 0,
+                                              juce::dsp::Convolution::Trim::yes, UserImpulseResponse::maxFrames,
                                               juce::dsp::Convolution::Normalise::yes);
 
     state = State::steady;
@@ -113,7 +114,7 @@ bool MorphingConvolution::postFile (const juce::File& file, int numChannels) noe
     idleIrSizeBeforeLoad = engines[idleIndex()]->getCurrentIRSize();
 
     engines[idleIndex()]->loadImpulseResponse (file, stereoFor (numChannels),
-                                                juce::dsp::Convolution::Trim::yes, 0,
+                                                juce::dsp::Convolution::Trim::yes, UserImpulseResponse::maxFrames,
                                                 juce::dsp::Convolution::Normalise::yes);
 
     // -1: the post-load length of a file IR is not knowable up front (JUCE

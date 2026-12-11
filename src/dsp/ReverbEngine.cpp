@@ -1,5 +1,6 @@
 #include "ReverbEngine.h"
 #include "NonFiniteGuard.h"
+#include "UserImpulseResponse.h"
 
 #include <cmath>
 
@@ -116,7 +117,8 @@ void ReverbEngine::prepare (const juce::dsp::ProcessSpec& spec)
         hasRenderedOnce = true;
     }
 
-    if (usingUserImpulseResponse && userImpulseResponseFile.existsAsFile())
+    if (usingUserImpulseResponse
+         && UserImpulseResponse::open (userIrFormatManager, userImpulseResponseFile) != nullptr)
     {
         morphingConvolution.loadFileSynchronously (userImpulseResponseFile, numChannels);
 
@@ -467,22 +469,16 @@ void ReverbEngine::renderOnce (const RenderRequest& request)
     juce::AudioBuffer<float> impulseResponse;
     auto haveBuffer = false;
 
+    // The file can change between loadUserImpulseResponse() and any later
+    // render, so it is validated again here before anyone decodes it.
+    auto userFileUsable = false;
+
     if (request.userIr)
     {
-        if (usesFdn && request.userIrFile.existsAsFile())
-        {
-            std::unique_ptr<juce::AudioFormatReader> reader (userIrFormatManager.createReaderFor (request.userIrFile));
-
-            if (reader != nullptr && reader->numChannels > 0 && reader->lengthInSamples > 0 && reader->sampleRate > 0.0)
-            {
-                const auto maxSamples = static_cast<juce::int64> (maxUserImpulseResponseSeconds * reader->sampleRate);
-                const auto lengthToRead = static_cast<int> (juce::jmin (reader->lengthInSamples, maxSamples));
-
-                impulseResponse.setSize (juce::jmin (2, static_cast<int> (reader->numChannels)), lengthToRead);
-                reader->read (&impulseResponse, 0, lengthToRead, 0, true, impulseResponse.getNumChannels() > 1);
-                haveBuffer = true;
-            }
-        }
+        double fileSampleRate = 0.0;
+        userFileUsable = UserImpulseResponse::read (userIrFormatManager, request.userIrFile,
+                                                     impulseResponse, fileSampleRate);
+        haveBuffer = userFileUsable && usesFdn;
     }
     else
     {
@@ -632,8 +628,11 @@ void ReverbEngine::renderOnce (const RenderRequest& request)
 
     if (request.userIr)
     {
+        // A file that no longer validates is not handed on: the engines keep
+        // the kernel they already have.
         const juce::SpinLock::ScopedLockType lock (pendingImpulseResponseLock);
-        pendingImpulseResponse.kind = PendingImpulseResponseKind::userFile;
+        pendingImpulseResponse.kind = userFileUsable ? PendingImpulseResponseKind::userFile
+                                                     : PendingImpulseResponseKind::none;
         pendingImpulseResponse.userFile = request.userIrFile;
         pendingImpulseResponse.padSamples = 0;
         return;
@@ -668,26 +667,20 @@ void ReverbEngine::renderOnce (const RenderRequest& request)
 //==============================================================================
 bool ReverbEngine::loadUserImpulseResponse (const juce::File& file)
 {
-    if (! file.existsAsFile())
-        return false;
-
-    // Sanity-check that the file really is readable audio (and not
-    // pathologically long) before anything else changes, so a bogus or
+    // Sanity-check that the file really is readable audio within bounds (see
+    // UserImpulseResponse.h) before anything else changes, so a bogus or
     // mis-selected file leaves the currently active impulse response - and
     // therefore what the plugin is producing - completely untouched. Done
     // outside reconfigureMutex: it is pure file I/O with no shared-state
     // access, and holding the lock across a filesystem read would needlessly
     // block prepare()/renderOnce() for its duration.
-    std::unique_ptr<juce::AudioFormatReader> reader (userIrFormatManager.createReaderFor (file));
+    {
+        juce::AudioBuffer<float> decoded;
+        double fileSampleRate = 0.0;
 
-    if (reader == nullptr || reader->numChannels == 0 || reader->lengthInSamples <= 0 || reader->sampleRate <= 0.0)
-        return false;
-
-    const auto durationSeconds = static_cast<double> (reader->lengthInSamples) / reader->sampleRate;
-    reader.reset(); // release it before Convolution opens the file itself
-
-    if (durationSeconds > maxUserImpulseResponseSeconds)
-        return false;
+        if (! UserImpulseResponse::read (userIrFormatManager, file, decoded, fileSampleRate))
+            return false;
+    }
 
     // usingUserImpulseResponse/userImpulseResponseFile are read by prepare()
     // (host thread) and buildRequest() (any of prepare()/
