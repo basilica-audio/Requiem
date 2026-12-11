@@ -16,6 +16,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- A user impulse-response file is now checked before anything is allocated from its header: sample
+  rate 8 to 768 kHz, at most 64 channels, at most 30 seconds, and for WAV/AIFF a data length the
+  file can actually hold. Files containing NaN or Inf samples are rejected. The check runs again
+  whenever the file is re-read (#54). Does not change the sound of accepted files.
 - **JUCE bumped from 8.0.14 to 8.0.18-security.** The four upstream releases since 8.0.14 are
   security patches for code paths that receive untrusted bytes here: the host's state chunk
   (`setStateInformation` -> XML / ValueTree parsing, now depth- and size-limited), preset JSON

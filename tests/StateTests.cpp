@@ -6,6 +6,7 @@
 
 #include <catch2/catch_approx.hpp>
 
+#include <limits>
 #include <vector>
 #include <catch2/catch_test_macros.hpp>
 
@@ -238,9 +239,9 @@ TEST_CASE ("Robust user-IR loading: a nonexistent file is rejected without chang
 
 TEST_CASE ("Robust user-IR loading: a file longer than maxUserImpulseResponseSeconds is rejected", "[state][robustness]")
 {
-    // A low sample rate keeps this file (and the test) fast while still
-    // exceeding ReverbEngine::maxUserImpulseResponseSeconds in duration.
-    constexpr double fileSampleRate = 4000.0;
+    // The lowest accepted sample rate keeps this file (and the test) fast while
+    // still exceeding ReverbEngine::maxUserImpulseResponseSeconds in duration.
+    constexpr double fileSampleRate = UserImpulseResponse::minSampleRate;
     constexpr double fileDurationSeconds = ReverbEngine::maxUserImpulseResponseSeconds + 5.0;
     const auto numSamples = static_cast<int> (fileSampleRate * fileDurationSeconds);
 
@@ -646,4 +647,163 @@ TEST_CASE ("6.10 Saving writes the current state schema, and a future schema loa
     auto* decayParam = restored.apvts.getParameter (ParamIDs::decay);
     REQUIRE (decayParam != nullptr);
     CHECK (decayParam->convertFrom0to1 (decayParam->getValue()) == Catch::Approx (7.25f).margin (1.0e-2));
+}
+
+//==============================================================================
+// Issue #54: the WAV header decides how much a decode allocates, so lying or
+// extreme headers must be rejected before anything is sized from them.
+namespace
+{
+    // A hand-written WAV: the header can claim anything, independently of the
+    // bytes that actually follow it.
+    juce::File writeRawWav (juce::uint32 sampleRate, int channels, int formatTag, int bitsPerSample,
+                            juce::uint32 claimedDataBytes, const juce::MemoryBlock& data)
+    {
+        juce::MemoryOutputStream out;
+        const auto blockAlign = channels * (bitsPerSample / 8);
+
+        out.write ("RIFF", 4);
+        out.writeInt (static_cast<int> (36u + claimedDataBytes));
+        out.write ("WAVEfmt ", 8);
+        out.writeInt (16);
+        out.writeShort (static_cast<short> (formatTag));
+        out.writeShort (static_cast<short> (channels));
+        out.writeInt (static_cast<int> (sampleRate));
+        out.writeInt (static_cast<int> (sampleRate * static_cast<juce::uint32> (blockAlign)));
+        out.writeShort (static_cast<short> (blockAlign));
+        out.writeShort (static_cast<short> (bitsPerSample));
+        out.write ("data", 4);
+        out.writeInt (static_cast<int> (claimedDataBytes));
+        out.write (data.getData(), data.getSize());
+
+        auto file = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                        .getChildFile ("requiem_test_raw_" + juce::String (juce::Random::getSystemRandom().nextInt64()) + ".wav");
+        file.replaceWithData (out.getData(), out.getDataSize());
+        return file;
+    }
+
+    juce::MemoryBlock pcm16Data (int frames, int channels)
+    {
+        juce::MemoryBlock block (static_cast<size_t> (frames * channels * 2), true);
+
+        if (block.getSize() >= 2)
+            static_cast<char*> (block.getData())[1] = 0x40; // one half-scale impulse
+
+        return block;
+    }
+
+    void checkRejected (const juce::File& file)
+    {
+        RequiemAudioProcessor processor;
+        processor.prepareToPlay (48000.0, 512);
+
+        CHECK_FALSE (processor.loadUserImpulseResponseFile (file));
+        CHECK_FALSE (processor.isUsingUserImpulseResponse());
+
+        file.deleteFile();
+    }
+}
+
+TEST_CASE ("User-IR header bounds: lying and extreme WAV headers are rejected", "[state][robustness]")
+{
+    SECTION ("absurd sample rate with a huge data length")
+    {
+        checkRejected (writeRawWav (1000000000u, 1, 1, 16, 2000000000u, pcm16Data (16, 1)));
+    }
+
+    SECTION ("sample rate near the 32-bit limit")
+    {
+        checkRejected (writeRawWav (4000000000u, 1, 1, 16, 32u, pcm16Data (16, 1)));
+    }
+
+    SECTION ("sample rate below the supported range")
+    {
+        checkRejected (writeRawWav (1u, 1, 1, 16, 40u, pcm16Data (20, 1)));
+    }
+
+    SECTION ("data chunk far longer than the file")
+    {
+        checkRejected (writeRawWav (48000u, 1, 1, 16, 96000u, pcm16Data (0, 1)));
+    }
+
+    SECTION ("empty data chunk")
+    {
+        checkRejected (writeRawWav (48000u, 2, 1, 16, 0u, pcm16Data (0, 2)));
+    }
+
+    SECTION ("absurd channel count")
+    {
+        checkRejected (writeRawWav (48000u, 20000, 1, 16, 40000u, pcm16Data (1, 20000)));
+    }
+
+    SECTION ("float samples containing NaN")
+    {
+        const float samples[] = { 0.5f, std::numeric_limits<float>::quiet_NaN(), 0.25f, 0.0f };
+        checkRejected (writeRawWav (48000u, 1, 3, 32, sizeof (samples), juce::MemoryBlock (samples, sizeof (samples))));
+    }
+}
+
+TEST_CASE ("User-IR header bounds: ordinary files at both ends of the range still load", "[state][robustness]")
+{
+    for (const auto sampleRate : { 8000u, 48000u, 768000u })
+    {
+        CAPTURE (sampleRate);
+        const auto file = writeRawWav (sampleRate, 2, 1, 16, 4000u, pcm16Data (1000, 2));
+
+        RequiemAudioProcessor processor;
+        processor.prepareToPlay (48000.0, 512);
+        CHECK (processor.loadUserImpulseResponseFile (file));
+
+        file.deleteFile();
+    }
+}
+
+TEST_CASE ("User-IR header bounds: a file that turns hostile after loading is not decoded", "[state][robustness]")
+{
+    const auto file = writeRawWav (48000u, 1, 1, 16, 2000u, pcm16Data (1000, 1));
+
+    RequiemAudioProcessor processor;
+    processor.prepareToPlay (48000.0, 512);
+    REQUIRE (processor.loadUserImpulseResponseFile (file));
+
+    const auto hostile = writeRawWav (1000000000u, 1, 1, 16, 2000000000u, pcm16Data (16, 1));
+    REQUIRE (hostile.moveFileTo (file));
+
+    // Re-preparing re-reads the file by path.
+    processor.prepareToPlay (96000.0, 512);
+
+    juce::AudioBuffer<float> buffer (2, 512);
+    TestHelpers::fillWithSine (buffer, 96000.0, 500.0, 0.5f);
+    juce::MidiBuffer midi;
+    processor.processBlock (buffer, midi);
+    CHECK (TestHelpers::allSamplesFinite (buffer));
+
+    file.deleteFile();
+}
+
+TEST_CASE ("Malformed host state chunks are ignored", "[state][robustness]")
+{
+    RequiemAudioProcessor processor;
+    processor.prepareToPlay (48000.0, 512);
+
+    auto* decay = processor.apvts.getParameter (ParamIDs::decay);
+    REQUIRE (decay != nullptr);
+    decay->setValueNotifyingHost (decay->convertTo0to1 (6.0f));
+    const auto before = decay->getValue();
+
+    juce::MemoryBlock valid;
+    processor.getStateInformation (valid);
+
+    const char junk[] = "not a state chunk";
+    juce::MemoryBlock foreignRoot;
+    juce::AudioProcessor::copyXmlToBinary (juce::XmlElement ("SomethingElse"), foreignRoot);
+
+    processor.setStateInformation (junk, 0);
+    processor.setStateInformation (junk, 1);
+    processor.setStateInformation (junk, static_cast<int> (sizeof (junk)));
+    processor.setStateInformation (valid.getData(), static_cast<int> (valid.getSize() / 2));
+    processor.setStateInformation (foreignRoot.getData(), static_cast<int> (foreignRoot.getSize()));
+
+    CHECK (decay->getValue() == before);
+    CHECK_FALSE (processor.isUsingUserImpulseResponse());
 }

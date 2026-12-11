@@ -9,6 +9,7 @@
 #include "ImpulseResponseGenerator.h"
 #include "IrAnalysis.h"
 #include "MorphingConvolution.h"
+#include "UserImpulseResponse.h"
 #include "WetChain.h"
 
 #include <mutex>
@@ -173,7 +174,7 @@ public:
     bool isUsingUserImpulseResponse() const noexcept { return usingUserImpulseResponse; }
     juce::File getUserImpulseResponseFile() const { return userImpulseResponseFile; }
 
-    static constexpr double maxUserImpulseResponseSeconds = 30.0;
+    static constexpr double maxUserImpulseResponseSeconds = UserImpulseResponse::maxSeconds;
 
     // Reported latency, in samples. Zero in every mode: the convolution
     // engines are zero-latency/uniformly partitioned, and the correction FIR's
