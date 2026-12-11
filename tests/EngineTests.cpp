@@ -621,12 +621,21 @@ TEST_CASE ("6.12 Silence does not stall the engine on denormals", "[dsp][engine]
         return juce::Time::highResolutionTicksToSeconds (juce::Time::getHighResolutionTicks() - start);
     };
 
-    const auto busySeconds = timeBlocks (false);
-    const auto silentSeconds = timeBlocks (true);
+    // Wall-clock timing on a shared CI runner is noisy: a single pair once read
+    // 1.23x on macOS with no denormals involved. Take the fastest of several
+    // alternating runs, and allow 2x - a denormal stall costs far more.
+    auto busySeconds = timeBlocks (false);
+    auto silentSeconds = timeBlocks (true);
+
+    for (int run = 1; run < 5; ++run)
+    {
+        busySeconds = std::min (busySeconds, timeBlocks (false));
+        silentSeconds = std::min (silentSeconds, timeBlocks (true));
+    }
 
     INFO ("busy " << busySeconds << " s, silent " << silentSeconds << " s");
     REQUIRE (busySeconds > 0.0);
-    CHECK (silentSeconds < busySeconds * 1.2);
+    CHECK (silentSeconds < busySeconds * 2.0);
 }
 
 TEST_CASE ("6.15 Hybrid mode stays well inside its CPU budget", "[dsp][engine][.benchmark]")
