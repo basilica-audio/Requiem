@@ -1,4 +1,5 @@
 #include "ReverbEngine.h"
+#include "NonFiniteGuard.h"
 
 #include <cmath>
 
@@ -798,6 +799,10 @@ void ReverbEngine::process (juce::dsp::AudioBlock<float>& block) noexcept
     if (numSamples <= 0)
         return;
 
+    // Before anything stores a sample: the dry path, the ducker sidechain and
+    // every feedback loop below only ever see finite input.
+    NonFiniteGuard::scrub (block);
+
     applyPendingImpulseResponseIfAny();
     applyPendingHybridSetupIfAny();
 
@@ -827,7 +832,9 @@ void ReverbEngine::process (juce::dsp::AudioBlock<float>& block) noexcept
             for (int channel = 0; channel < blockChannels; ++channel)
                 sum += block.getChannelPointer (static_cast<size_t> (channel))[i];
 
-            mono[i] = sum / static_cast<float> (juce::jmax (1, blockChannels));
+            // Two finite but enormous samples can still overflow the sum, and
+            // an Inf would stay in the ducker's envelope.
+            mono[i] = std::isfinite (sum) ? sum / static_cast<float> (juce::jmax (1, blockChannels)) : 0.0f;
         }
     }
 
@@ -924,6 +931,14 @@ void ReverbEngine::process (juce::dsp::AudioBlock<float>& block) noexcept
     dryWetMixer.mixWetSamples (block);
 
     outputGain.process (context);
+
+    // Finite input can still overflow inside the recursive paths. Drop the
+    // block and restart from clean state rather than pass NaN to the host.
+    if (! NonFiniteGuard::isFinite (block))
+    {
+        reset();
+        block.clear();
+    }
 }
 
 void ReverbEngine::applyWidth (juce::dsp::AudioBlock<float>& block) noexcept

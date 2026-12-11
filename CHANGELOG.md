@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- A single NaN or Inf input sample no longer stays in the reverb network, the wet filters or the
+  ducker until the host resets the plugin. Non-finite input is replaced with silence, and if the
+  processing itself overflows, the block is cleared and the DSP state reset (#55). Does not change
+  the sound for finite input.
+
 ### Security
 
 - **JUCE bumped from 8.0.14 to 8.0.18-security.** The four upstream releases since 8.0.14 are

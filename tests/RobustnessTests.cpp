@@ -184,3 +184,105 @@ TEST_CASE ("reset() followed by processBlock does not crash", "[robustness]")
     CHECK_NOTHROW (processor.processBlock (buffer, midi));
     CHECK (TestHelpers::allSamplesFinite (buffer));
 }
+
+//==============================================================================
+// Issue #55: one non-finite sample must not latch in the FDN, the wet filters
+// or the ducker. No reset() is called anywhere below.
+namespace
+{
+    constexpr int guardBlockSize = 512;
+
+    void prepareWithEveryRecursivePathActive (RequiemAudioProcessor& processor, int engineMode, float duckPercent)
+    {
+        setParam (processor, ParamIDs::engineMode, static_cast<float> (engineMode));
+        setParam (processor, ParamIDs::decay, 0.5f);
+        setParam (processor, ParamIDs::preDelay, 0.0f);
+        setParam (processor, ParamIDs::mix, 100.0f);
+        setParam (processor, ParamIDs::lowCut, 200.0f);
+        setParam (processor, ParamIDs::highCut, 8000.0f);
+        setParam (processor, ParamIDs::duckAmount, duckPercent);
+        processor.prepareToPlay (48000.0, guardBlockSize);
+    }
+}
+
+TEST_CASE ("Non-finite input is treated as silence and does not latch", "[robustness][nonfinite]")
+{
+    for (int engineMode = 0; engineMode < 3; ++engineMode)
+    {
+        CAPTURE (engineMode);
+
+        RequiemAudioProcessor poisoned, reference;
+        prepareWithEveryRecursivePathActive (poisoned, engineMode, 80.0f);
+        prepareWithEveryRecursivePathActive (reference, engineMode, 80.0f);
+
+        juce::AudioBuffer<float> actual (2, guardBlockSize), expected (2, guardBlockSize);
+        juce::MidiBuffer midi;
+        auto allFinite = true;
+        auto maxDifference = 0.0f;
+
+        for (int block = 0; block < 200; ++block)
+        {
+            TestHelpers::fillWithSine (actual, 48000.0, 440.0, 0.5f, block * guardBlockSize);
+            expected.makeCopyOf (actual);
+
+            // Blocks 10-12 are wholly NaN / +Inf / -Inf; the reference instance
+            // gets silence there, which is what the guard must turn them into.
+            if (block >= 10 && block <= 12)
+            {
+                const float poison = block == 10 ? std::numeric_limits<float>::quiet_NaN()
+                                     : block == 11 ? std::numeric_limits<float>::infinity()
+                                                   : -std::numeric_limits<float>::infinity();
+
+                for (int channel = 0; channel < 2; ++channel)
+                    juce::FloatVectorOperations::fill (actual.getWritePointer (channel), poison, guardBlockSize);
+
+                expected.clear();
+            }
+
+            poisoned.processBlock (actual, midi);
+            reference.processBlock (expected, midi);
+
+            allFinite = allFinite && TestHelpers::allSamplesFinite (actual);
+
+            for (int channel = 0; channel < 2; ++channel)
+                for (int i = 0; i < guardBlockSize; ++i)
+                    maxDifference = std::max (maxDifference,
+                                              std::abs (actual.getSample (channel, i) - expected.getSample (channel, i)));
+        }
+
+        CHECK (allFinite);
+        CHECK (maxDifference < 1.0e-6f);
+        CHECK (TestHelpers::rms (expected) > 1.0e-3);
+    }
+}
+
+TEST_CASE ("An internal overflow resets the engine instead of latching", "[robustness][nonfinite]")
+{
+    for (int engineMode = 0; engineMode < 3; ++engineMode)
+    {
+        CAPTURE (engineMode);
+
+        RequiemAudioProcessor processor;
+        prepareWithEveryRecursivePathActive (processor, engineMode, 0.0f);
+
+        juce::AudioBuffer<float> buffer (2, guardBlockSize);
+        juce::MidiBuffer midi;
+        auto allFinite = true;
+
+        for (int block = 0; block < 200; ++block)
+        {
+            TestHelpers::fillWithSine (buffer, 48000.0, 440.0, 0.5f, block * guardBlockSize);
+
+            // Finite, so the input scrub keeps it, but large enough to overflow.
+            if (block == 10)
+                for (int channel = 0; channel < 2; ++channel)
+                    juce::FloatVectorOperations::fill (buffer.getWritePointer (channel), 3.0e38f, guardBlockSize);
+
+            processor.processBlock (buffer, midi);
+            allFinite = allFinite && TestHelpers::allSamplesFinite (buffer);
+        }
+
+        CHECK (allFinite);
+        CHECK (TestHelpers::rms (buffer) > 1.0e-3);
+    }
+}
