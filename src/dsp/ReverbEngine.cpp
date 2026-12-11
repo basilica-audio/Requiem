@@ -57,6 +57,10 @@ ReverbEngine::ReverbEngine()
 {
     userIrFormatManager.registerBasicFormats();
 
+    // juce::dsp::Gain starts at zero: without this an engine whose Output was
+    // never set is silent.
+    outputGain.setGainDecibels (0.0f);
+
     // Low priority: a late kernel means a knob takes a few more milliseconds
     // to take effect, whereas competing with the audio thread for a core means
     // a dropout.
