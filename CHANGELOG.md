@@ -14,6 +14,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   processing itself overflows, the block is cleared and the DSP state reset (#55). Does not change
   the sound for finite input.
 
+### Fixed (editor stalls)
+
+- The editor no longer freezes while an impulse response is being rendered, and closing the plugin
+  during a long render waits for it instead of killing the thread. No change to the sound.
+
+### Fixed (tail and engine state)
+
+- The reported tail length now covers long user files, long Bass Decay and Pre-Delay, and is
+  infinite while Freeze holds a synthesised tail, so hosts stop cutting reverbs off. No change to
+  the sound.
+- Switching back to Hybrid Tail or Tail Bloom no longer replays the tail (or frozen drone) left over
+  from the last time that mode ran. **Sound-changing** right after such a switch.
+- A host `reset()` while a new impulse response was being swapped in no longer discards it.
+
 ### Fixed (user impulse responses)
 
 - Moving Decay, Damping, Size or another generator control while a user file is loaded no longer

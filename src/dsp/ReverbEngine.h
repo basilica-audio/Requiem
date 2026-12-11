@@ -54,38 +54,17 @@
 // thread only posts parameter snapshots. Results reach the audio thread
 // through SpinLock-guarded slots that process() only ever *tries*.
 //
-// reconfigureMutex (added for #29, mirroring basilica-audio/nave's
-// CabConvolutionEngine::messageThreadMutex - see that repo's PR #28).
-// prepare() is called from RequiemAudioProcessor::prepareToPlay(), which -
-// like Nave's equivalent - the host may call from any thread it chooses;
-// the VST3/AU contract guarantees only that it is not the audio thread, NOT
-// that it is JUCE's own MessageManager thread. prepare() mutates
-// sampleRate/numChannels/maximumBlockSize and fdnTail's delay-line buffers
-// directly, and calls renderOnce() synchronously - all state the background
-// "Requiem IR Render" thread's own renderOnce() call (see runRenderLoop())
-// also reads/writes, with no synchronisation between the two pre-#29. Two
-// non-audio threads touching the same mutable engine state with no lock is
-// exactly Nave's #27/#28 bug shape, just one layer up from JUCE's
-// Convolution itself. loadUserImpulseResponse()/clearUserImpulseResponse()
-// have the identical hazard on usingUserImpulseResponse/
-// userImpulseResponseFile: both are called from RequiemAudioProcessor::
-// setStateInformation() (host thread, same "not guaranteed message thread"
-// contract as prepareToPlay()) AND from GUI FileChooser callbacks (the real
-// message thread) - see PluginProcessor.cpp. reconfigureMutex (a
-// std::recursive_mutex - prepare() calls buildRequest()/renderOnce() while
-// already holding it) is taken by prepare()'s entire body, by
-// loadUserImpulseResponse()/clearUserImpulseResponse(), by buildRequest()
-// (so every reader of usingUserImpulseResponse/userImpulseResponseFile is
-// covered, including from regenerateImpulseResponseIfNeeded() on the real
-// message thread), and around the renderOnce() call inside
-// runRenderLoop() - serialising every one of those call sites against each
-// other regardless of which OS threads they land on. Never taken by
-// process()/applyPendingImpulseResponseIfAny()/
-// applyPendingHybridSetupIfAny() (the audio-thread path), which keep their
-// existing lock-free/SpinLock::ScopedTryLockType design - no lock or
-// allocation is added to the audio thread. See
-// tests/CrossThreadReprepareTests.cpp for the regression coverage and its
-// audit-findings header comment for the full trace.
+// Two locks, neither taken on the audio thread (process() and the
+// applyPending...() calls only ever try the SpinLocks):
+//
+//   reconfigureMutex serialises prepare() - which the host may call from any
+//   non-audio thread (#29) - against the render thread's renderOnce(), since
+//   both use sampleRate, numChannels and fdnTail. It is held for a whole
+//   render, so nothing on the message thread takes it.
+//
+//   userImpulseResponseLock guards the user-file members, which the message
+//   thread (GUI) and the host thread (setStateInformation) both write. It is
+//   only ever held briefly.
 class ReverbEngine
 {
 public:
@@ -171,8 +150,9 @@ public:
     // Message-thread only. Reverts to the procedural generator.
     void clearUserImpulseResponse();
 
-    bool isUsingUserImpulseResponse() const noexcept { return usingUserImpulseResponse; }
-    juce::File getUserImpulseResponseFile() const { return userImpulseResponseFile; }
+    // Not for the audio thread (both take a lock).
+    bool isUsingUserImpulseResponse() const;
+    juce::File getUserImpulseResponseFile() const;
 
     static constexpr double maxUserImpulseResponseSeconds = UserImpulseResponse::maxSeconds;
 
@@ -181,6 +161,12 @@ public:
     // group delay is absorbed *inside* the FDN branch's own pre-delay budget
     // rather than delaying the output.
     int getLatencySamples() const noexcept { return latencySamples; }
+
+    // How long the output can keep sounding after the input stops: the user
+    // file's length, or the longest generated tail (maximum Decay times maximum
+    // Bass Decay), plus the maximum Pre-Delay. Infinite while a synthesised
+    // tail is frozen. Safe to call from any thread.
+    double getTailLengthSeconds() const noexcept;
 
     //==============================================================================
     // Introspection, for tests.
@@ -255,7 +241,8 @@ private:
     static float mapModulationMix (float amount01) noexcept;
 
     static constexpr double smoothingTimeSeconds = 0.05;
-    static constexpr int maxPreDelaySamples = static_cast<int> (0.25 * 192000.0) + 4;
+    static constexpr double maxPreDelaySeconds = 0.25;
+    static constexpr int maxPreDelaySamples = static_cast<int> (maxPreDelaySeconds * 192000.0) + 4;
 
     // Branch pre-delay capacity: the mixing time is clamped to 350 ms, so
     // 400 ms at 192 kHz plus a margin covers every case.
@@ -315,11 +302,20 @@ private:
     std::atomic<int> requestedEngineMode { static_cast<int> (EngineMode::classicConvolution) };
     std::atomic<float> requestedBloomAmount01 { 0.3f };
 
+    // Guards the two members below. Held only briefly, never across a render.
+    // Order: reconfigureMutex, then this, then requestLock.
+    mutable juce::CriticalSection userImpulseResponseLock;
     bool usingUserImpulseResponse = false;
     juce::File userImpulseResponseFile;
     juce::AudioFormatManager userIrFormatManager;
 
     int latencySamples = 0;
+
+    // Length of the active user file, 0 when the generator is in use.
+    std::atomic<float> userIrSeconds { 0.0f };
+
+    // Audio thread: whether the FDN branch ran in the previous block.
+    bool fdnBranchWasRunning = false;
 
     // Live splice state, owned by the audio thread.
     int hybridBranchDelaySamples = 0;
@@ -355,12 +351,9 @@ private:
     RenderRequest lastRenderedRequest;
     bool hasRenderedOnce = false;
 
-    // See the class-level THREADING comment above. Serialises prepare(),
-    // loadUserImpulseResponse()/clearUserImpulseResponse(), buildRequest(),
-    // and the renderOnce() call inside runRenderLoop() against each other.
-    // Recursive: prepare() calls buildRequest()/renderOnce() while already
-    // holding it. Never taken on the audio thread.
-    mutable std::recursive_mutex reconfigureMutex;
+    // See the class-level THREADING comment above. Serialises prepare() and the
+    // renderOnce() call inside runRenderLoop().
+    std::mutex reconfigureMutex;
 
     juce::WaitableEvent renderWakeUp;
     juce::WaitableEvent renderCompleted { true };

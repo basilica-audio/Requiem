@@ -83,8 +83,8 @@ public:
     // (see loadKernelSynchronously) stays active on the live engine.
     void prepare (const juce::dsp::ProcessSpec& spec);
 
-    // Clears both engines and abandons any in-flight warm-up/crossfade
-    // (the live engine keeps its kernel). Safe on the audio thread.
+    // Clears both engines. A swap in flight is completed (crossfading) or kept
+    // pending (warming up), never dropped. Safe on the audio thread.
     void reset();
 
     // Processes `block` in place through the live engine, crossfading in the
