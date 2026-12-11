@@ -122,6 +122,8 @@
 //
 // THE FIX (src/dsp/ReverbEngine.{h,cpp}): a std::recursive_mutex
 // (reconfigureMutex, mirroring Nave's messageThreadMutex naming/pattern)
+// NOTE: since #56 the user-file members have their own short lock and
+// reconfigureMutex only covers prepare() and renderOnce() - see ReverbEngine.h.
 // taken by prepare() (its entire body), by loadUserImpulseResponse()/
 // clearUserImpulseResponse(), by buildRequest() (so every reader of
 // usingUserImpulseResponse/userImpulseResponseFile is covered even when
