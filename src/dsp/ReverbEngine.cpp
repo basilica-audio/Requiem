@@ -14,6 +14,19 @@ namespace
         earlyGain = std::cos (clamped * juce::MathConstants<float>::halfPi);
         lateGain = std::sin (clamped * juce::MathConstants<float>::halfPi);
     }
+
+    // A non-owning AudioBuffer over the block's channels, for NonFiniteGuard.
+    // Does not allocate: AudioBuffer keeps up to 32 channel pointers inline.
+    juce::AudioBuffer<float> asBuffer (juce::dsp::AudioBlock<float>& block) noexcept
+    {
+        std::array<float*, 31> channels {};
+        const auto numChannels = juce::jmin (block.getNumChannels(), channels.size());
+
+        for (size_t channel = 0; channel < numChannels; ++channel)
+            channels[channel] = block.getChannelPointer (channel);
+
+        return { channels.data(), static_cast<int> (numChannels), static_cast<int> (block.getNumSamples()) };
+    }
 }
 
 //==============================================================================
@@ -801,7 +814,8 @@ void ReverbEngine::process (juce::dsp::AudioBlock<float>& block) noexcept
 
     // Before anything stores a sample: the dry path, the ducker sidechain and
     // every feedback loop below only ever see finite input.
-    NonFiniteGuard::scrub (block);
+    auto view = asBuffer (block);
+    basilica::scrubNonFinite (view);
 
     applyPendingImpulseResponseIfAny();
     applyPendingHybridSetupIfAny();
@@ -834,7 +848,7 @@ void ReverbEngine::process (juce::dsp::AudioBlock<float>& block) noexcept
 
             // Two finite but enormous samples can still overflow the sum, and
             // an Inf would stay in the ducker's envelope.
-            mono[i] = std::isfinite (sum) ? sum / static_cast<float> (juce::jmax (1, blockChannels)) : 0.0f;
+            mono[i] = basilica::isFiniteSample (sum) ? sum / static_cast<float> (juce::jmax (1, blockChannels)) : 0.0f;
         }
     }
 
@@ -934,7 +948,7 @@ void ReverbEngine::process (juce::dsp::AudioBlock<float>& block) noexcept
 
     // Finite input can still overflow inside the recursive paths. Drop the
     // block and restart from clean state rather than pass NaN to the host.
-    if (! NonFiniteGuard::isFinite (block))
+    if (! basilica::allSamplesFinite (view))
     {
         reset();
         block.clear();
