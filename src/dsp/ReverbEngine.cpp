@@ -72,7 +72,10 @@ ReverbEngine::~ReverbEngine()
 {
     renderThread.signalThreadShouldExit();
     renderWakeUp.signal();
-    renderThread.stopThread (2000);
+
+    // No timeout: a render is bounded (a 30 s file at most), and killing the
+    // thread half-way would leave its locks held and its buffers leaked.
+    renderThread.stopThread (-1);
 }
 
 //==============================================================================
@@ -83,7 +86,7 @@ void ReverbEngine::prepare (const juce::dsp::ProcessSpec& spec)
     // the background "Requiem IR Render" thread's renderOnce() call reads/
     // writes the same sampleRate/numChannels/fdnTail state this method
     // mutates below - both must be serialised against each other.
-    const std::lock_guard<std::recursive_mutex> reconfigureLock (reconfigureMutex);
+    const std::lock_guard<std::mutex> reconfigureLock (reconfigureMutex);
 
     sampleRate = spec.sampleRate;
     numChannels = static_cast<int> (spec.numChannels);
@@ -121,11 +124,18 @@ void ReverbEngine::prepare (const juce::dsp::ProcessSpec& spec)
         const auto request = buildRequest();
         renderOnce (request);
 
+        // A user file can be loaded or cleared while the render above runs;
+        // keep that request outstanding so the render thread picks it up.
+        const juce::ScopedLock userLock (userImpulseResponseLock);
+        const auto latest = buildRequest();
+
         const juce::ScopedLock lock (requestLock);
-        requestedRender = request;
+        requestedRender = latest;
         lastRenderedRequest = request;
         hasRenderedOnce = true;
     }
+
+    renderWakeUp.signal();
 
     {
         const juce::SpinLock::ScopedLockType lock (pendingImpulseResponseLock);
@@ -339,15 +349,9 @@ void ReverbEngine::setDuckReleaseMs (float newReleaseMs)  { wetChain.setDuckRele
 //==============================================================================
 ReverbEngine::RenderRequest ReverbEngine::buildRequest() const
 {
-    // usingUserImpulseResponse/userImpulseResponseFile below are plain,
-    // unsynchronised members written by loadUserImpulseResponse()/
-    // clearUserImpulseResponse() from either the message thread (GUI) or
-    // the host thread (setStateInformation()) - see the class-level
-    // THREADING comment. reconfigureMutex is recursive, so this is safe to
-    // call both directly (regenerateImpulseResponseIfNeeded(), the message
-    // thread) and from callers that already hold the lock (prepare(),
-    // loadUserImpulseResponse(), clearUserImpulseResponse()).
-    const std::lock_guard<std::recursive_mutex> reconfigureLock (reconfigureMutex);
+    // Takes only the short user-file lock, never reconfigureMutex: the message
+    // thread must not wait for a render in flight.
+    const juce::ScopedLock userLock (userImpulseResponseLock);
 
     RenderRequest request;
     request.decaySeconds = requestedDecaySeconds.load (std::memory_order_relaxed);
@@ -376,6 +380,9 @@ void ReverbEngine::postRequest (const RenderRequest& request)
 
 void ReverbEngine::regenerateImpulseResponseIfNeeded()
 {
+    // Held across build and post, so a stale snapshot cannot overwrite a file
+    // another thread has just loaded.
+    const juce::ScopedLock userLock (userImpulseResponseLock);
     const auto request = buildRequest();
 
     {
@@ -442,7 +449,7 @@ void ReverbEngine::runRenderLoop()
             // THREADING comment), which reads/writes the very same
             // sampleRate/numChannels/fdnTail state renderOnce() does.
             {
-                const std::lock_guard<std::recursive_mutex> reconfigureLock (reconfigureMutex);
+                const std::lock_guard<std::mutex> reconfigureLock (reconfigureMutex);
                 renderOnce (request);
             }
 
@@ -648,6 +655,19 @@ void ReverbEngine::renderOnce (const RenderRequest& request)
 }
 
 //==============================================================================
+bool ReverbEngine::isUsingUserImpulseResponse() const
+{
+    const juce::ScopedLock userLock (userImpulseResponseLock);
+    return usingUserImpulseResponse;
+}
+
+juce::File ReverbEngine::getUserImpulseResponseFile() const
+{
+    const juce::ScopedLock userLock (userImpulseResponseLock);
+    return userImpulseResponseFile;
+}
+
+//==============================================================================
 bool ReverbEngine::loadUserImpulseResponse (const juce::File& file)
 {
     // Sanity-check that the file really is readable audio within bounds (see
@@ -667,14 +687,7 @@ bool ReverbEngine::loadUserImpulseResponse (const juce::File& file)
         userIrSeconds.store (static_cast<float> (decoded.getNumSamples() / fileSampleRate), std::memory_order_relaxed);
     }
 
-    // usingUserImpulseResponse/userImpulseResponseFile are read by prepare()
-    // (host thread) and buildRequest() (any of prepare()/
-    // regenerateImpulseResponseIfNeeded()/this method's own caller) - see
-    // the class-level THREADING comment. This method's own two real callers
-    // (RequiemAudioProcessor::loadUserImpulseResponseFile(), message thread,
-    // and setStateInformation(), host thread) are exactly the two
-    // unsynchronised non-audio threads that bug class is about.
-    const std::lock_guard<std::recursive_mutex> reconfigureLock (reconfigureMutex);
+    const juce::ScopedLock userLock (userImpulseResponseLock);
 
     usingUserImpulseResponse = true;
     userImpulseResponseFile = file;
@@ -685,7 +698,7 @@ bool ReverbEngine::loadUserImpulseResponse (const juce::File& file)
 
 void ReverbEngine::clearUserImpulseResponse()
 {
-    const std::lock_guard<std::recursive_mutex> reconfigureLock (reconfigureMutex);
+    const juce::ScopedLock userLock (userImpulseResponseLock);
 
     if (! usingUserImpulseResponse)
         return;
