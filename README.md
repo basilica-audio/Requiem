@@ -17,6 +17,7 @@ Requiem is a cinematic **convolution reverb** built for orchestral and choral sp
 ## Features
 
 - `juce::dsp::Convolution`-based stereo reverb engine with a **multiband** decay: independent low/mid/high RT60 rates plus a progressively darkening high band, driven by **Decay** (reverb time) and **Damping** (the tail's terminal HF corner) - no bundled sample library, no licensing to manage.
+- Three **engine modes**: Classic Convolution (default), Hybrid Tail (IR early reflections plus a feedback-delay-network tail) and Tail Bloom (full IR with a modulating tail underneath). All report zero latency. See [`docs/manual.md`](docs/manual.md).
 - **Space** (Cathedral/Hall/Chamber) shapes a density-buildup early-reflection layer ahead of the diffuse tail; **Size** continuously scales that layer's apparent dimensions, decoupled from Decay; **Early/Late Balance** crossfades between the early layer and the diffuse late tail.
 - **Bass Decay** (25-175%) lets the low band ring longer (or shorter) than the mid/high bands, matching real-hall low-frequency-decay behavior.
 - **Freeze** sustains the tail's current spectral content instead of letting it decay - a bounded, convolution-based "hold the pad" mode that structurally can't develop the dulling/periodicity artifacts feedback-loop-based infinite reverbs are documented to have.
