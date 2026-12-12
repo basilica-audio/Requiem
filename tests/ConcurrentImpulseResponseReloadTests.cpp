@@ -1,3 +1,4 @@
+#include <juce_audio_formats/juce_audio_formats.h>
 // Regression coverage for issue #13 (data race: juce::dsp::Convolution::
 // loadImpulseResponse() called from the message thread races with
 // process() on the audio thread) and issue #14 (no test exercised the real
@@ -104,4 +105,52 @@ TEST_CASE ("Concurrent regenerateImpulseResponseIfNeeded() (simulated message th
     audioThread.join();
 
     CHECK_FALSE (sawNonFinite.load());
+}
+
+// Issue #56 (REQUIEM-09): the message thread used to wait for the render in
+// flight, because both shared one mutex.
+TEST_CASE ("The message thread does not wait for a render in flight", "[threading][userir]")
+{
+    auto file = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                    .getChildFile ("requiem_test_long_" + juce::String (juce::Random::getSystemRandom().nextInt64()) + ".wav");
+    {
+        juce::WavAudioFormat wav;
+        std::unique_ptr<juce::OutputStream> stream (file.createOutputStream().release());
+        REQUIRE (stream != nullptr);
+        auto writer = wav.createWriterFor (stream, juce::AudioFormatWriterOptions()
+                                                       .withSampleRate (48000.0)
+                                                       .withNumChannels (2)
+                                                       .withBitsPerSample (16));
+        REQUIRE (writer != nullptr);
+
+        juce::AudioBuffer<float> noise (2, 48000 * 29);
+        juce::Random random (9);
+
+        for (int channel = 0; channel < 2; ++channel)
+            for (int i = 0; i < noise.getNumSamples(); ++i)
+                noise.setSample (channel, i, 0.25f * (random.nextFloat() - 0.5f));
+
+        writer->writeFromAudioSampleBuffer (noise, 0, noise.getNumSamples());
+    }
+
+    ReverbEngine engine;
+    engine.setEngineMode (ReverbEngine::EngineMode::hybridTail);
+    engine.prepare ({ 192000.0, 512, 2 });
+    REQUIRE (engine.loadUserImpulseResponse (file));
+
+    juce::Thread::sleep (30); // let the render thread get going
+
+    const auto start = juce::Time::getMillisecondCounterHiRes();
+    engine.regenerateImpulseResponseIfNeeded();
+    CHECK (engine.isUsingUserImpulseResponse());
+    CHECK (engine.getUserImpulseResponseFile() == file);
+    const auto elapsedMs = juce::Time::getMillisecondCounterHiRes() - start;
+
+    // Only meaningful while the render is still running; it takes far longer
+    // than this bound when it is.
+    if (! engine.waitForPendingRender (0))
+        CHECK (elapsedMs < 100.0);
+
+    REQUIRE (engine.waitForPendingRender (120000));
+    file.deleteFile();
 }
