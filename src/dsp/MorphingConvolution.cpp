@@ -30,6 +30,10 @@ void MorphingConvolution::prepare (const juce::dsp::ProcessSpec& spec)
 
     crossfadeLengthSamples = juce::jmax (1, static_cast<int> (std::round (crossfadeSeconds * sampleRate)));
 
+    // A swap still in flight was meant for the previous sample rate.
+    state = State::steady;
+    expectedIdleIrSize = -1;
+
     for (auto& engine : engines)
         engine->prepare (spec);
 
@@ -45,12 +49,18 @@ void MorphingConvolution::reset()
 
     idleOutput.clear();
 
-    // Abandoning an in-flight swap on reset() is deliberate: reset() means
-    // "start a new stream", so there is no old tail worth fading out of. The
-    // live engine keeps whatever kernel it holds.
-    state = State::steady;
+    // reset() means "start a new stream", so there is no old tail worth fading
+    // out of - but a posted kernel must not be lost: nobody will post it again.
+    // Mid-crossfade the new kernel is already installed, so switch to it. While
+    // still warming up, keep waiting for it.
+    if (state == State::crossfading)
+    {
+        liveIndex = idleIndex();
+        state = State::steady;
+        expectedIdleIrSize = -1;
+    }
+
     crossfadeSamplesElapsed = 0;
-    expectedIdleIrSize = -1;
 }
 
 void MorphingConvolution::loadKernelSynchronously (juce::AudioBuffer<float>&& kernel, double kernelSampleRate,

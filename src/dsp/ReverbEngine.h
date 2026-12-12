@@ -182,6 +182,12 @@ public:
     // rather than delaying the output.
     int getLatencySamples() const noexcept { return latencySamples; }
 
+    // How long the output can keep sounding after the input stops: the user
+    // file's length, or the longest generated tail (maximum Decay times maximum
+    // Bass Decay), plus the maximum Pre-Delay. Infinite while a synthesised
+    // tail is frozen. Safe to call from any thread.
+    double getTailLengthSeconds() const noexcept;
+
     //==============================================================================
     // Introspection, for tests.
     MorphingConvolution& getMorphingConvolution() noexcept { return morphingConvolution; }
@@ -255,7 +261,8 @@ private:
     static float mapModulationMix (float amount01) noexcept;
 
     static constexpr double smoothingTimeSeconds = 0.05;
-    static constexpr int maxPreDelaySamples = static_cast<int> (0.25 * 192000.0) + 4;
+    static constexpr double maxPreDelaySeconds = 0.25;
+    static constexpr int maxPreDelaySamples = static_cast<int> (maxPreDelaySeconds * 192000.0) + 4;
 
     // Branch pre-delay capacity: the mixing time is clamped to 350 ms, so
     // 400 ms at 192 kHz plus a margin covers every case.
@@ -320,6 +327,12 @@ private:
     juce::AudioFormatManager userIrFormatManager;
 
     int latencySamples = 0;
+
+    // Length of the active user file, 0 when the generator is in use.
+    std::atomic<float> userIrSeconds { 0.0f };
+
+    // Audio thread: whether the FDN branch ran in the previous block.
+    bool fdnBranchWasRunning = false;
 
     // Live splice state, owned by the audio thread.
     int hybridBranchDelaySamples = 0;

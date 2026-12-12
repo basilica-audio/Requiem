@@ -1,3 +1,5 @@
+#include <cmath>
+#include <juce_audio_formats/juce_audio_formats.h>
 #include "PluginProcessor.h"
 #include "dsp/ReverbEngine.h"
 
@@ -173,4 +175,48 @@ TEST_CASE ("6.13 Latency stays zero across sample rates and engine modes", "[lat
             CHECK (engine.getLatencySamples() == 0);
         }
     }
+}
+
+TEST_CASE ("The reported tail covers the longest tail the settings can produce", "[latency][tail]")
+{
+    RequiemAudioProcessor processor;
+    processor.prepareToPlay (48000.0, 512);
+
+    juce::AudioBuffer<float> buffer (2, 512);
+    buffer.clear();
+    juce::MidiBuffer midi;
+
+    // Maximum Decay x maximum Bass Decay, plus maximum Pre-Delay.
+    CHECK (processor.getTailLengthSeconds() >= 17.75);
+
+    auto file = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                    .getChildFile ("requiem_test_tail_" + juce::String (juce::Random::getSystemRandom().nextInt64()) + ".wav");
+    {
+        juce::WavAudioFormat wav;
+        std::unique_ptr<juce::OutputStream> stream (file.createOutputStream().release());
+        REQUIRE (stream != nullptr);
+        auto writer = wav.createWriterFor (stream, juce::AudioFormatWriterOptions()
+                                                       .withSampleRate (8000.0)
+                                                       .withNumChannels (1)
+                                                       .withBitsPerSample (16));
+        REQUIRE (writer != nullptr);
+        juce::AudioBuffer<float> samples (1, 8000 * 20);
+        samples.clear();
+        samples.setSample (0, 0, 0.5f);
+        writer->writeFromAudioSampleBuffer (samples, 0, samples.getNumSamples());
+    }
+
+    REQUIRE (processor.loadUserImpulseResponseFile (file));
+    CHECK (processor.getTailLengthSeconds() >= 20.25);
+    CHECK (processor.getTailLengthSeconds() < 20.5);
+
+    processor.clearUserImpulseResponseFile();
+
+    for (const auto* id : { ParamIDs::engineMode, ParamIDs::freeze })
+        processor.apvts.getParameter (id)->setValueNotifyingHost (1.0f);
+
+    processor.processBlock (buffer, midi);
+    CHECK (std::isinf (processor.getTailLengthSeconds()));
+
+    file.deleteFile();
 }

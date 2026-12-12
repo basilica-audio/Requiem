@@ -171,12 +171,7 @@ bool RequiemAudioProcessor::isMidiEffect() const
 
 double RequiemAudioProcessor::getTailLengthSeconds() const
 {
-    // Matches the longest possible procedural IR (see ReverbIR::
-    // maxDecaySeconds); a user-loaded IR could in principle be longer, but
-    // there is no way to know its length until it's actually loaded, so
-    // this is a reasonable upper-bound default for host tail-handling
-    // (e.g. "stop processing silent tails after N seconds" logic).
-    return static_cast<double> (ReverbIR::maxDecaySeconds);
+    return engine.getTailLengthSeconds();
 }
 
 int RequiemAudioProcessor::getNumPrograms()
