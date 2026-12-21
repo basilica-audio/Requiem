@@ -150,5 +150,10 @@ namespace StateKeys
     inline constexpr auto stateSchema = "stateSchema";
 
     // Schema this build writes.
-    inline constexpr int currentStateSchema = 3;
+    inline constexpr int currentStateSchema = 4;
+
+    // Schema 4 changed the dry/wet level law. Older states keep the old one;
+    // this attribute carries that choice through a re-save.
+    inline constexpr int firstSchemaWithUnityDry = 4;
+    inline constexpr auto legacyLevel = "legacyLevel";
 }

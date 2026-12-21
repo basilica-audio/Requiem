@@ -529,6 +529,20 @@ TEST_CASE ("6.10 A pre-v0.3.0 state renders identically to a fresh instance at t
     reference.prepareToPlay (48000.0, blockSize);
     applySettings (reference);
 
+    // The loaded legacy state keeps the pre-0.6 level law; give the reference
+    // the same one through the state attribute that carries it.
+    {
+        juce::MemoryBlock state;
+        reference.getStateInformation (state);
+        const std::unique_ptr<juce::XmlElement> xml (juce::AudioProcessor::getXmlFromBinary (
+            state.getData(), static_cast<int> (state.getSize())));
+        REQUIRE (xml != nullptr);
+        xml->setAttribute (StateKeys::legacyLevel, 1);
+        juce::MemoryBlock legacyLaw;
+        juce::AudioProcessor::copyXmlToBinary (*xml, legacyLaw);
+        reference.setStateInformation (legacyLaw.getData(), static_cast<int> (legacyLaw.getSize()));
+    }
+
     // Both need their impulse responses rendered before the comparison, or the
     // test would be racing the render thread rather than comparing output.
     juce::MessageManager::getInstance()->runDispatchLoopUntil (300);

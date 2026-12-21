@@ -187,7 +187,12 @@ void ReverbEngine::prepare (const juce::dsp::ProcessSpec& spec)
     // See docs/architecture.md ("DryWetMixer gotcha"): priming the real target
     // before reset() means the mixer starts at the correct balance instead of
     // ramping up from fully wet over its internal ~50 ms default.
+    dryWetMixer.setMixingRule (legacyLevelLaw ? juce::dsp::DryWetMixingRule::linear
+                                               : juce::dsp::DryWetMixingRule::balanced);
     dryWetMixer.setWetMixProportion (lastMixProportion);
+
+    wetMakeupSmoothed.reset (sampleRate, smoothingTimeSeconds);
+    wetMakeupSmoothed.setCurrentAndTargetValue (legacyLevelLaw ? 1.0f : juce::Decibels::decibelsToGain (wetMakeupDb));
 
     preDelayMsSmoothed.reset (sampleRate, smoothingTimeSeconds);
     preDelayMsSmoothed.setCurrentAndTargetValue (lastPreDelayMs);
@@ -248,6 +253,17 @@ void ReverbEngine::setMixProportion (float newProportion01)
 {
     lastMixProportion = newProportion01;
     dryWetMixer.setWetMixProportion (newProportion01);
+}
+
+void ReverbEngine::setLegacyLevelLaw (bool shouldUseLegacyLaw) noexcept
+{
+    if (legacyLevelLaw == shouldUseLegacyLaw)
+        return;
+
+    legacyLevelLaw = shouldUseLegacyLaw;
+    dryWetMixer.setMixingRule (legacyLevelLaw ? juce::dsp::DryWetMixingRule::linear
+                                               : juce::dsp::DryWetMixingRule::balanced);
+    wetMakeupSmoothed.setTargetValue (legacyLevelLaw ? 1.0f : juce::Decibels::decibelsToGain (wetMakeupDb));
 }
 
 void ReverbEngine::setOutputDb (float newOutputDb)
@@ -953,6 +969,8 @@ void ReverbEngine::process (juce::dsp::AudioBlock<float>& block) noexcept
     applyWidth (block);
 
     wetChain.process (block, scratchUsable ? dryMonoBuffer.getReadPointer (0) : nullptr, numSamples);
+
+    wetMakeupSmoothed.applyGain (view, static_cast<int> (block.getNumSamples()));
 
     dryWetMixer.mixWetSamples (block);
 
