@@ -95,6 +95,9 @@ private:
     // silent" floor basilica-audio/aureate's own metering atomics use.
     std::atomic<float> currentOutputLevelDb { -100.0f };
 
+    // Set by setStateInformation() for states saved before schema 4.
+    std::atomic<bool> legacyLevelLaw { false };
+
     // Raw atomic pointers into the APVTS-managed parameter values, resolved
     // once at construction time so processBlock() never has to search for
     // them (no allocation/locks on the audio thread).

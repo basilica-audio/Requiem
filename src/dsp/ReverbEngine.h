@@ -99,6 +99,13 @@ public:
     void setWidthPercent (float newWidthPercent);
     void setMixProportion (float newProportion01);
     void setOutputDb (float newOutputDb);
+
+    // Level law of the dry/wet stage. The current law keeps the dry signal at
+    // unity up to Mix 50% (DryWetMixingRule::balanced) and lifts the wet path by
+    // wetMakeupDb, because the kernel is normalised to about -18 dB. `true`
+    // restores the pre-0.6 law (linear crossfade, no make-up) for old sessions.
+    void setLegacyLevelLaw (bool shouldUseLegacyLaw) noexcept;
+    static constexpr float wetMakeupDb = 11.0f;
     void setModulationAmount (float newAmount01);
 
     // Real-time-safe to *call* - these only store the requested value in an
@@ -286,6 +293,8 @@ private:
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> preDelayMsSmoothed;
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> widthAmountSmoothed;
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> branchGainSmoothed;
+    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> wetMakeupSmoothed;
+    bool legacyLevelLaw = false;
 
     float lastPreDelayMs = 20.0f;
     float lastWidthPercent = 100.0f;

@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed (sound-changing)
+
+- The reverb is audible on insert: the dry signal now stays at unity up to Mix 50 % (it was 3.7 dB down at the
+  default Mix) and the wet path is 11 dB louder. Mix therefore sounds different at every setting, including in the
+  factory presets. Sessions saved with an earlier version keep the old level law.
+
 ### Fixed
 
 - A single NaN or Inf input sample no longer stays in the reverb network, the wet filters or the

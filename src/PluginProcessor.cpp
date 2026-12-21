@@ -287,6 +287,7 @@ void RequiemAudioProcessor::pushParametersToEngine() noexcept
     engine.setPreDelayMs (preDelayMs->load (std::memory_order_relaxed));
     engine.setWidthPercent (widthPercent->load (std::memory_order_relaxed));
     engine.setMixProportion (mixPercent->load (std::memory_order_relaxed) * 0.01f);
+    engine.setLegacyLevelLaw (legacyLevelLaw.load (std::memory_order_relaxed));
     engine.setOutputDb (outputDb->load (std::memory_order_relaxed));
     // AudioParameterChoice exposes its raw APVTS value as the choice index
     // (0/1/2 here), which maps 1:1 onto ReverbIR::SpaceType's declaration
@@ -366,6 +367,9 @@ void RequiemAudioProcessor::getStateInformation (juce::MemoryBlock& destData)
     // recognised by its absence - see setStateInformation() below.
     xml->setAttribute (StateKeys::stateSchema, StateKeys::currentStateSchema);
 
+    if (legacyLevelLaw.load())
+        xml->setAttribute (StateKeys::legacyLevel, 1);
+
     copyXmlToBinary (*xml, destData);
 }
 
@@ -385,7 +389,8 @@ void RequiemAudioProcessor::setStateInformation (const void* data, int sizeInByt
     // ignore the rest, which is the same forward-compatibility stance v0.2.0
     // took for unknown parameter IDs.
     const auto loadedSchema = xmlState->getIntAttribute (StateKeys::stateSchema, 2);
-    juce::ignoreUnused (loadedSchema);
+    legacyLevelLaw.store (loadedSchema < StateKeys::firstSchemaWithUnityDry
+                          || xmlState->getBoolAttribute (StateKeys::legacyLevel));
 
     apvts.replaceState (juce::ValueTree::fromXml (*xmlState));
 
